@@ -21,6 +21,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.transaction.PlatformTransactionManager;
 
 @Configuration
 public class BatchConfig {
@@ -55,18 +56,21 @@ public class BatchConfig {
     public JdbcBatchItemWriter<Card> dbWriter(DataSource dataSource) {
         return new JdbcBatchItemWriterBuilder<Card>()
                 .dataSource(dataSource)
-                .sql("MERGE INTO card (card_id, first_name, last_name, balance, interest_rate) " +
-                     "KEY (card_id) VALUES (:cardId, :firstName, :lastName, :balance, :interestRate)")
+                .sql("INSERT INTO card (card_id, first_name, last_name, balance, interest_rate) " +
+                     "VALUES (:cardId, :firstName, :lastName, :balance, :interestRate) " +
+                     "ON CONFLICT (card_id) DO UPDATE SET " +
+                     "first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name, " +
+                     "balance = EXCLUDED.balance, interest_rate = EXCLUDED.interest_rate")
                 .beanMapped()
                 .build();
     }
 
     @Bean
-    public Step applyInterestStep(JobRepository jobRepository,
+    public Step applyInterestStep(JobRepository jobRepository, PlatformTransactionManager transactionManager,
                       FlatFileItemReader<Card> csvReader, CardItemProcessor cardItemProcessor,
                       JdbcBatchItemWriter<Card> dbWriter) {
         return new StepBuilder("applyInterestStep", jobRepository)
-                .<Card, Card>chunk(10)
+                .<Card, Card>chunk(10, transactionManager)
                 .reader(csvReader)
                 .processor(cardItemProcessor)
                 .writer(dbWriter)
@@ -104,16 +108,16 @@ public class BatchConfig {
         return new FlatFileItemWriterBuilder<Card>()
                 .name("csvWriter")
                 .resource(new FileSystemResource("output.csv"))
-                .headerCallback(writer -> writer.write("cardId,first_name,last_name,balance,intrestRate"))
+                .headerCallback(writer -> writer.write("cardId,first_name,last_name,balance,interestRate"))
                 .lineAggregator(aggregator)
                 .build();
     }
 
     @Bean
-    public Step exportToCsvStep(JobRepository jobRepository,
+    public Step exportToCsvStep(JobRepository jobRepository, PlatformTransactionManager transactionManager,
                       JdbcCursorItemReader<Card> dbReader, FlatFileItemWriter<Card> csvWriter) {
         return new StepBuilder("exportToCsvStep", jobRepository)
-                .<Card, Card>chunk(10)
+                .<Card, Card>chunk(10, transactionManager)
                 .reader(dbReader)
                 .writer(csvWriter)
                 .build();
